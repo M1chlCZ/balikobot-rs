@@ -14,6 +14,11 @@ use crate::error::{Error, Result};
 pub struct CarrierCode(Cow<'static, str>);
 
 impl CarrierCode {
+    /// The DSV code. It replaces the former DB Schenker slug; the provider
+    /// retires the `/dbschenker/*` URLs on 2027-09-18.
+    pub const DSV: Self = Self(Cow::Borrowed("dsv"));
+    /// The former DB Schenker code. Deprecated alias of [`Self::DSV`].
+    pub const DBSCHENKER: Self = Self::DSV;
     /// The PPL code.
     pub const PPL: Self = Self(Cow::Borrowed("ppl"));
     /// The DPD code.
@@ -45,7 +50,10 @@ impl CarrierCode {
     /// lowercased, so custom carriers work too. A malformed value returns
     /// [`Error::InvalidCode`].
     pub fn new(value: &str) -> Result<Self> {
-        let normalized = value.trim().to_lowercase();
+        let mut normalized = value.trim().to_lowercase();
+        if normalized == "dbschenker" {
+            normalized = Self::DSV.as_str().to_owned();
+        }
         if !valid(&normalized) {
             return Err(Error::InvalidCode {
                 kind: "carrier",
@@ -100,6 +108,13 @@ mod tests {
     #[test]
     fn constant_uses_wire_value() {
         assert_eq!(CarrierCode::CESKAPOSTA.as_str(), "ceskaposta");
+        assert_eq!(CarrierCode::DSV.as_str(), "dsv");
+        assert_eq!(CarrierCode::DBSCHENKER.as_str(), "dsv");
+    }
+
+    #[test]
+    fn new_migrates_dbschenker_to_dsv() {
+        assert_eq!(CarrierCode::new(" DBSChenker ").unwrap(), CarrierCode::DSV);
     }
 
     #[test]

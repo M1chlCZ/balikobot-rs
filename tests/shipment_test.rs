@@ -400,6 +400,18 @@ fn resolve_branch_id_follows_the_carrier_rules() {
         "13000"
     );
     assert_eq!(
+        resolve_branch_id(&CarrierCode::CP, "10", "1078", "130 00"),
+        "1078"
+    );
+    assert_eq!(
+        resolve_branch_id(&CarrierCode::CP, "9", "1078", "130 00"),
+        "13000"
+    );
+    assert_eq!(
+        resolve_branch_id(&CarrierCode::DSV, "1", "branch-1", "130 00"),
+        "branch-1"
+    );
+    assert_eq!(
         resolve_branch_id(&CarrierCode::ULOZENKA, "CP_NP", "branch", "130 00"),
         "13000"
     );

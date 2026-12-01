@@ -839,9 +839,11 @@ impl Client {
 }
 
 /// Derives the `branch_id` that ADD expects from a stored branch of a
-/// carrier. Česká pošta and Slovenská pošta use the branch ZIP without
-/// spaces, the Uloženka `CP_NP` service does the same, PPL strips the `KM`
-/// prefix, and every other carrier uses the stored branch id unchanged.
+/// carrier. Česká pošta service `10` (Balík na poštu) requires the real branch
+/// id since 2027-01-01; its other services and Slovenská pošta use the branch
+/// ZIP without spaces. The Uloženka `CP_NP` service does the same, PPL strips
+/// the `KM` prefix, and every other carrier uses the stored branch id
+/// unchanged.
 pub fn resolve_branch_id(
     carrier: &CarrierCode,
     service: &str,
@@ -849,6 +851,7 @@ pub fn resolve_branch_id(
     branch_zip: &str,
 ) -> String {
     match carrier.as_str() {
+        "cp" if service == "10" => branch_id.to_owned(),
         "cp" | "sp" => strip_spaces(branch_zip),
         "ulozenka" if service == "CP_NP" => strip_spaces(branch_zip),
         "ppl" => branch_id.strip_prefix("KM").unwrap_or(branch_id).to_owned(),

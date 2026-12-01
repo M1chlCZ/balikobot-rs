@@ -62,6 +62,24 @@ fn main() -> balikobot::Result<()> {
 }
 ```
 
+### DSV replaces DB Schenker
+
+Balíkobot retires `/dbschenker/*` on 2027-09-18. The `/dsv/*` URL set has the
+same attributes and behavior. `CarrierCode::DSV` is the new code;
+`CarrierCode::DBSCHENKER` is a deprecated alias of it, and
+`CarrierCode::new("dbschenker")` normalizes to `dsv`, so requests use
+`/dsv/*` without a separate mapping.
+
+### Pošta bez hranic from 2027-01-01
+
+- Use `branches` for pickup points; deleted places disappear within hours.
+- `resolve_branch_id` returns the real branch ID for Česká pošta service `10`
+  (Balík na poštu). Its other services and Slovenská pošta keep the branch ZIP.
+- Unsupported service, country, COD and add-on combinations are rejected by
+  the provider. Use `activated_services`, `countries` and `branches` for the
+  current offer instead of caching it permanently.
+- A pickup point must be in the recipient country.
+
 ## Methods
 
 | Method | Endpoint | Purpose |
@@ -99,7 +117,7 @@ Carrier, currency and country values are typed, not plain strings:
 
 | Type | Format | Common constants |
 | --- | --- | --- |
-| `CarrierCode` | `^[a-z0-9]{2,32}$` | `PPL`, `DPD`, `DPDCZ`, `DPDSK`, `GEIS`, `GLS`, `INTIME`, `CP`, `CESKAPOSTA`, `BALIKOVNA`, `ZASILKOVNA`, `SP`, `ULOZENKA` |
+| `CarrierCode` | `^[a-z0-9]{2,32}$` | `DSV`, `PPL`, `DPD`, `DPDCZ`, `DPDSK`, `GEIS`, `GLS`, `INTIME`, `CP`, `CESKAPOSTA`, `BALIKOVNA`, `ZASILKOVNA`, `SP`, `ULOZENKA` |
 | `CurrencyCode` | ISO 4217 `^[A-Z]{3}$` | `CZK`, `EUR`, `USD`, `GBP`, `PLN`, `HUF`, `RON`, `BGN`, `HRK`, `CHF`, `NOK`, `SEK`, `DKK` |
 | `CountryCode` | ISO 3166-1 alpha-2 `^[A-Z]{2}$` | EU member states plus `GB`, `CH`, `NO`, `IS`, `LI`, `UA`, `RS`, `BA`, `ME`, `MK`, `AL`, `TR`, `US`, `CA` |
 
