@@ -428,7 +428,8 @@ pub fn sanitize_branch(wire: &BranchWire) -> Option<Branch> {
 }
 
 /// Builds the `BRANCHES` path and reports whether the country must be filtered
-/// client-side.
+/// client-side. Balíkobot retires the separate `ZIPCODES` method on
+/// 2027-02-01; branch and postal-code data must keep coming from `BRANCHES`.
 pub fn branches_path(
     carrier: &crate::CarrierCode,
     service: &str,

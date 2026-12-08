@@ -1,3 +1,11 @@
+## [Unreleased]
+
+### Changed
+
+- The README and the branch path helper document that `ZIPCODES` is not
+  implemented. Balíkobot retires the method for all carriers on 2027-02-01;
+  branch and postal-code data continues to come from `BRANCHES`.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added

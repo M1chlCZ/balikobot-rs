@@ -80,6 +80,13 @@ same attributes and behavior. `CarrierCode::DSV` is the new code;
   current offer instead of caching it permanently.
 - A pickup point must be in the recipient country.
 
+### ZIPCODES retired on 2027-02-01
+
+The client does not implement the `ZIPCODES` method. Balíkobot retires it for
+all carriers on 2027-02-01, so do not add a call to
+`/{carrier}/zipcodes/...`. Pickup points and their postal codes come from
+`branches`.
+
 ## Methods
 
 | Method | Endpoint | Purpose |
