@@ -1,6 +1,7 @@
 //! Errors returned by the client.
 
 use std::fmt;
+use std::io;
 use std::time::Duration;
 
 /// The error type of the Balíkobot client.
@@ -37,6 +38,15 @@ pub enum Error {
         kind: &'static str,
         /// The rejected value.
         value: String,
+    },
+    /// The destination writer failed while the client streamed a body into
+    /// it. The client wrote nothing else after the failure, so the writer
+    /// owns the partial output.
+    Write {
+        /// The `std::io::ErrorKind` the writer reported.
+        kind: io::ErrorKind,
+        /// The message of the writer error.
+        message: String,
     },
 }
 
@@ -79,11 +89,23 @@ impl fmt::Display for Error {
             Self::InvalidCode { kind, value } => {
                 write!(f, "balikobot: invalid {kind} code: {value}")
             }
+            Self::Write { message, .. } => {
+                write!(f, "balikobot: destination writer failed: {message}")
+            }
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Write {
+            kind: error.kind(),
+            message: error.to_string(),
+        }
+    }
+}
 
 /// A specialized [`std::result::Result`] for the Balíkobot client.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -145,5 +167,23 @@ mod tests {
             Error::CarrierOutage.to_string(),
             "balikobot: carrier reported an error during ADD"
         );
+    }
+
+    #[test]
+    fn a_writer_failure_keeps_the_kind_and_the_message() {
+        let error = Error::from(io::Error::new(io::ErrorKind::BrokenPipe, "target closed"));
+        assert_eq!(
+            error,
+            Error::Write {
+                kind: io::ErrorKind::BrokenPipe,
+                message: "target closed".to_owned(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "balikobot: destination writer failed: target closed"
+        );
+        assert!(!error.is_ambiguous());
+        assert_eq!(error.retry_after(), None);
     }
 }

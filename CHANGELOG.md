@@ -1,3 +1,21 @@
+## [Unreleased]
+
+### Added
+
+- `Client::download_label_to_writer` and
+  `Client::download_batch_labels_to_writer` stream label bodies into any
+  `std::io::Write` destination and return a `LabelDownload` with the file name
+  and the declared media type. The label host allowlist and the magic prefix
+  check run before the first byte, the fixed 4 MiB label limit is enforced
+  while the body arrives, and a writer failure is returned as `Error::Write`.
+- The `LabelDownload` type and the `Error::Write` variant, which carries the
+  `std::io::ErrorKind` and the message of a destination failure.
+
+### Changed
+
+- `download_label` and `download_batch_labels` keep their signatures and read
+  the body through the streaming path into an owned buffer.
+
 ## [0.3.1] - 2026-12-08
 
 ### Changed

@@ -97,7 +97,9 @@ all carriers on 2027-02-01, so do not add a call to
 | `labels` | `POST /{carrier}/labels` | Gets a fresh label URL for one package |
 | `order_view_labels` | `GET /{carrier}/orderview/{order_id}` | Gets the label URL of a closed order |
 | `download_label` | `GET` the label URL | Downloads the label body |
+| `download_label_to_writer` | `GET` the label URL | Streams the label body into a writer |
 | `download_batch_labels` | `POST /{carrier}/labels` | Downloads one or more fresh labels in one step |
+| `download_batch_labels_to_writer` | `GET` the label URLs | Streams every label body into a writer |
 | `track_status` | `POST /{carrier}/trackstatus` | Reads the tracking status of one package |
 | `order_batch` | `POST /{carrier}/order` | Hands one package to the carrier batch |
 | `drop_package` | `POST /{carrier}/drop` | Removes one package before ORDER |
@@ -117,6 +119,33 @@ call. The method follows the same rules as `download_label`: the label host
 allowlist, the declared media type, the matching magic bytes and the fixed
 4 MiB limit. One package id returns a PDF or ZPL body, while several package
 ids return a ZIP archive.
+
+## Streaming labels
+
+`download_label_to_writer` and `download_batch_labels_to_writer` stream label
+bodies into any `std::io::Write` destination instead of returning a `Vec<u8>`.
+They keep every safety property of the buffered calls: the label host
+allowlist, the media type check, the PDF, ZPL and ZIP magic prefix check and
+the fixed 4 MiB label limit. The host allowlist and the prefix check run before
+the first byte reaches the writer, and each body stops at the limit while it is
+streamed.
+
+```rust
+let mut file = std::fs::File::create("label.pdf")?;
+let download = client.download_label_to_writer(&label_url, &mut file)?;
+println!("{} ({})", download.filename, download.content_type);
+```
+
+The methods return a `LabelDownload` with the body file name and the declared
+media type. The file name comes from the `Content-Disposition` header, from the
+last path segment of the label URL or from the media type, and it never
+contains a path separator or a control character. The batch URL form writes
+every body in order and returns one `LabelDownload` per URL.
+
+A rejected host or prefix writes nothing. A cap violation or a mid-stream
+failure can leave partial output, so use `download_label` or
+`download_batch_labels` when the output must be all-or-nothing. A failure of
+the destination is returned as `Error::Write` with the `std::io::ErrorKind`.
 
 ## Codes
 
@@ -147,7 +176,7 @@ client rejects other well-formed currency codes before the request.
 
 ## Errors
 
-The client returns seven sentinel errors:
+The client returns eight sentinel errors:
 
 | Error | Meaning | Action |
 | --- | --- | --- |
@@ -158,6 +187,7 @@ The client returns seven sentinel errors:
 | `Error::Ambiguous` | A mutating call can have reached the provider. | Reconcile with `overview`. Then retry. |
 | `Error::CarrierOutage` | The carrier reported an error for the `eid` during `ADD`, so the package may exist. | Reconcile with `overview`. Then retry. |
 | `Error::InvalidResponse` | The answer violates the protocol. | Inspect the provider. Do not retry blindly. |
+| `Error::Write` | The destination writer failed during a streaming download. | Inspect the destination. The writer owns the partial output. |
 
 `Error::CarrierOutage` counts as ambiguous: `Error::is_ambiguous` returns
 `true` for both variants.
@@ -180,7 +210,8 @@ The client sends no automatic retry. The caller controls the retry policy.
 
 The client reads every JSON body with a hard limit of 8 MiB. Set
 `Config::with_max_response_bytes` to change the limit. Label downloads,
-including batch downloads, use a fixed limit of 4 MiB. The client refuses
+including batch downloads, use a fixed limit of 4 MiB. The streaming methods
+apply the same label limit while the body arrives. The client refuses
 redirects and compares the response `Content-Type` with the expected media
 type before it decodes the body.
 

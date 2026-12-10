@@ -1,6 +1,6 @@
 //! The API client and its configuration validation.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 use ureq::Agent;
 use ureq::http;
+use url::Url;
 
 use crate::config::{
     API_KEY_LIMIT, Config, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_TIMEOUT, MAX_RESPONSE_BYTES_LIMIT,
@@ -25,7 +26,9 @@ use crate::{Branch, CarrierCode, CountryCode, CurrencyCode, Error, Result};
 const ACCOUNT_MODE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const ADD_FIELD_LIMIT: usize = 255;
 const BATCH_LABEL_PACKAGE_LIMIT: usize = 1_000;
+const FILENAME_LIMIT: usize = 255;
 const LABEL_RESPONSE_LIMIT: usize = 4 << 20;
+const LABEL_STREAM_BUFFER: usize = 8 << 10;
 const PICKUP_NOTE_LIMIT: usize = 255;
 const PICKUP_PACKAGE_LIMIT: i32 = 10_000;
 const PICKUP_WEIGHT_LIMIT: f64 = 100_000.0;
@@ -35,6 +38,29 @@ const ZPL_MAGIC_PREFIX: &str = "^X";
 
 struct AccountState {
     verified_at: Option<Instant>,
+}
+
+/// The media types a label body may declare for one call.
+#[derive(Clone, Copy)]
+enum LabelMode {
+    /// One label: a PDF or ZPL body.
+    Single,
+    /// The aggregate label of several packages: a ZIP archive.
+    Archive,
+    /// Every label media type with its matching magic prefix.
+    Any,
+}
+
+/// The metadata of one label body that a streaming download wrote into a
+/// writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelDownload {
+    /// The file name for the body. It comes from the `Content-Disposition`
+    /// header, from the last path segment of the label URL or from the media
+    /// type, and it never contains a path separator or a control character.
+    pub filename: String,
+    /// The media type the provider declared for the body.
+    pub content_type: String,
 }
 
 /// A Balíkobot API v2 client.
@@ -664,7 +690,43 @@ impl Client {
             return Err(Error::InvalidRequest);
         }
         let label_url = self.labels_url(carrier, package_ids)?;
-        self.fetch_label_body(&label_url, package_ids.len() > 1)
+        let mode = if package_ids.len() > 1 {
+            LabelMode::Archive
+        } else {
+            LabelMode::Single
+        };
+        let mut bytes = Vec::new();
+        let download = self.stream_label(&label_url, mode, &mut bytes)?;
+        Ok((bytes, download.content_type))
+    }
+
+    /// Streams every label URL of `urls` into `writer` in order and returns
+    /// the metadata of every body. Every URL must pass the label host
+    /// allowlist before the client sends the first request, so a rejected
+    /// list writes nothing. Each body must declare a label media type and
+    /// start with its magic prefix, which is validated before its first byte
+    /// reaches the writer. Each body stops at the fixed 4 MiB label limit. A
+    /// failure of the writer is returned as [`Error::Write`]; a cap violation
+    /// or a mid-stream failure can leave partial output, so a caller that
+    /// needs all-or-nothing output must download the bodies with
+    /// [`Client::download_label`] and write them after every download
+    /// succeeded.
+    pub fn download_batch_labels_to_writer<W: Write>(
+        &self,
+        urls: &[String],
+        writer: &mut W,
+    ) -> Result<Vec<LabelDownload>> {
+        if urls.is_empty()
+            || urls.len() > BATCH_LABEL_PACKAGE_LIMIT
+            || urls.iter().any(|url| !wire::valid_label_url(self, url))
+        {
+            return Err(Error::InvalidRequest);
+        }
+        let mut downloads = Vec::with_capacity(urls.len());
+        for url in urls {
+            downloads.push(self.stream_label(url, LabelMode::Any, writer)?);
+        }
+        Ok(downloads)
     }
 
     /// Retrieves the label URL of an already closed ORDER. The call accepts
@@ -703,7 +765,27 @@ impl Client {
     /// once with a hard byte limit and validates it against the declared
     /// label media type. The caller owns the returned body.
     pub fn download_label(&self, label_url: &str) -> Result<(Vec<u8>, String)> {
-        self.fetch_label_body(label_url, false)
+        let mut bytes = Vec::new();
+        let download = self.download_label_to_writer(label_url, &mut bytes)?;
+        Ok((bytes, download.content_type))
+    }
+
+    /// Streams the body of a provider label URL into `writer` and returns the
+    /// file name and the declared media type of the body. The label URL must
+    /// pass the label host allowlist before the client sends the request. The
+    /// body must declare `application/pdf` or `application/zpl` and start
+    /// with the matching magic prefix, which is validated before the first
+    /// byte reaches the writer. The stream stops at the fixed 4 MiB label
+    /// limit. A failure of the writer is returned as [`Error::Write`]; a cap
+    /// violation or a mid-stream failure can leave partial output, so a
+    /// caller that needs all-or-nothing output must use
+    /// [`Client::download_label`].
+    pub fn download_label_to_writer<W: Write>(
+        &self,
+        label_url: &str,
+        writer: &mut W,
+    ) -> Result<LabelDownload> {
+        self.stream_label(label_url, LabelMode::Single, writer)
     }
 
     fn capability_get<T>(&self, path: &str, allow_unsupported: bool) -> Result<Option<T>>
@@ -785,7 +867,12 @@ impl Client {
         Ok(parsed.labels_url)
     }
 
-    fn fetch_label_body(&self, label_url: &str, multiple: bool) -> Result<(Vec<u8>, String)> {
+    fn stream_label<W: Write>(
+        &self,
+        label_url: &str,
+        mode: LabelMode,
+        writer: &mut W,
+    ) -> Result<LabelDownload> {
         if !wire::valid_label_url(self, label_url) {
             return Err(Error::InvalidRequest);
         }
@@ -818,24 +905,55 @@ impl Client {
         else {
             return Err(Error::InvalidResponse);
         };
-        let Some(prefix) = label_prefix(&media_type, multiple) else {
+        let Some(prefix) = label_prefix(&media_type, mode) else {
             return Err(Error::InvalidResponse);
         };
+        let filename = label_filename(&parts.headers, label_url, &media_type);
         let mut reader = body.into_reader();
-        let mut bytes = Vec::new();
-        if reader
-            .by_ref()
-            .take(LABEL_RESPONSE_LIMIT as u64 + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
-            return Err(Error::Unavailable { retry_after: None });
-        }
-        if bytes.len() > LABEL_RESPONSE_LIMIT || bytes.is_empty() || !bytes.starts_with(prefix) {
+        let mut head = vec![0u8; prefix.len()];
+        if !read_prefix(&mut reader, &mut head)? {
             return Err(Error::InvalidResponse);
         }
-        Ok((bytes, media_type))
+        if head != prefix {
+            return Err(Error::InvalidResponse);
+        }
+        writer.write_all(&head)?;
+        let mut written = head.len();
+        let mut buffer = vec![0u8; LABEL_STREAM_BUFFER];
+        loop {
+            let count = reader
+                .read(&mut buffer)
+                .map_err(|_| Error::Unavailable { retry_after: None })?;
+            if count == 0 {
+                break;
+            }
+            if written + count > LABEL_RESPONSE_LIMIT {
+                return Err(Error::InvalidResponse);
+            }
+            writer.write_all(&buffer[..count])?;
+            written += count;
+        }
+        Ok(LabelDownload {
+            filename,
+            content_type: media_type,
+        })
     }
+}
+
+/// Fills `head` from `reader` and reports whether the reader delivered every
+/// byte. A body that ends early writes nothing.
+fn read_prefix<R: Read>(reader: &mut R, head: &mut [u8]) -> Result<bool> {
+    let mut filled = 0;
+    while filled < head.len() {
+        let count = reader
+            .read(&mut head[filled..])
+            .map_err(|_| Error::Unavailable { retry_after: None })?;
+        if count == 0 {
+            return Ok(false);
+        }
+        filled += count;
+    }
+    Ok(true)
 }
 
 /// Derives the `branch_id` that ADD expects from a stored branch of a
@@ -1093,11 +1211,76 @@ fn valid_batch_package_ids(package_ids: &[String]) -> bool {
             .all(|package_id| wire::valid_package_id(package_id))
 }
 
-fn label_prefix(media_type: &str, multiple: bool) -> Option<&'static [u8]> {
-    match media_type {
-        "application/pdf" if !multiple => Some(b"%PDF-"),
-        "application/zpl" if !multiple => Some(ZPL_MAGIC_PREFIX.as_bytes()),
-        "application/zip" if multiple => Some(ZIP_MAGIC_PREFIX),
+fn label_prefix(media_type: &str, mode: LabelMode) -> Option<&'static [u8]> {
+    match (media_type, mode) {
+        ("application/pdf", LabelMode::Single | LabelMode::Any) => Some(b"%PDF-"),
+        ("application/zpl", LabelMode::Single | LabelMode::Any) => {
+            Some(ZPL_MAGIC_PREFIX.as_bytes())
+        }
+        ("application/zip", LabelMode::Archive | LabelMode::Any) => Some(ZIP_MAGIC_PREFIX),
         _ => None,
+    }
+}
+
+/// Derives the file name of a label body from the `Content-Disposition`
+/// header, from the last path segment of the label URL or from the media
+/// type.
+fn label_filename(headers: &http::HeaderMap, label_url: &str, media_type: &str) -> String {
+    let from_header = headers
+        .get(http::header::CONTENT_DISPOSITION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(disposition_filename);
+    from_header
+        .or_else(|| url_filename(label_url))
+        .unwrap_or_else(|| default_label_filename(media_type).to_owned())
+}
+
+fn disposition_filename(value: &str) -> Option<String> {
+    value.split(';').skip(1).find_map(|parameter| {
+        let (name, raw) = parameter.split_once('=')?;
+        if !name.trim().eq_ignore_ascii_case("filename") {
+            return None;
+        }
+        let trimmed = raw.trim();
+        let unquoted = trimmed
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(trimmed);
+        safe_filename(unquoted)
+    })
+}
+
+fn url_filename(label_url: &str) -> Option<String> {
+    let url = Url::parse(label_url).ok()?;
+    if url.path().ends_with('/') {
+        return None;
+    }
+    url.path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .next_back()
+        .and_then(safe_filename)
+}
+
+/// Keeps the last path component of `value` and drops every name that cannot
+/// name a file safely.
+fn safe_filename(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > FILENAME_LIMIT
+        || name.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+fn default_label_filename(media_type: &str) -> &'static str {
+    match media_type {
+        "application/zpl" => "label.zpl",
+        "application/zip" => "labels.zip",
+        _ => "label.pdf",
     }
 }
