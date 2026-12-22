@@ -1256,8 +1256,7 @@ fn url_filename(label_url: &str) -> Option<String> {
         return None;
     }
     url.path_segments()?
-        .filter(|segment| !segment.is_empty())
-        .next_back()
+        .rfind(|segment| !segment.is_empty())
         .and_then(safe_filename)
 }
 
